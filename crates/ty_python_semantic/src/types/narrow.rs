@@ -310,11 +310,21 @@ fn all_narrowing_constraints_for_subject_element_pattern<'db>(
 /// intentionally remains separate.
 #[derive(Debug, Eq, PartialEq, salsa::Update, get_size2::GetSize)]
 pub(crate) struct SuccessfulPatternAnalysis<'db> {
+    incoming_subject_ty: Type<'db>,
+    matched_subject_ty: Type<'db>,
     bindings: FrozenMap<ScopedPlaceId, Type<'db>>,
     cycle_recovery: Option<Type<'db>>,
 }
 
 impl<'db> SuccessfulPatternAnalysis<'db> {
+    pub(crate) fn incoming_subject_type(&self) -> Type<'db> {
+        self.incoming_subject_ty
+    }
+
+    pub(crate) fn matched_subject_type(&self) -> Type<'db> {
+        self.matched_subject_ty
+    }
+
     fn try_binding_type(&self, place: ScopedPlaceId) -> Option<Type<'db>> {
         // An OR pattern's alternatives define one runtime binding, so their types are merged by
         // place.
@@ -331,12 +341,24 @@ impl<'db> SuccessfulPatternAnalysis<'db> {
 
     fn cycle_initial(cycle_recovery: Type<'db>) -> Self {
         Self {
+            incoming_subject_ty: cycle_recovery,
+            matched_subject_ty: cycle_recovery,
             bindings: FrozenMap::default(),
             cycle_recovery: Some(cycle_recovery),
         }
     }
 
     fn cycle_normalized(mut self, db: &'db dyn Db, previous: &Self, cycle: &salsa::Cycle) -> Self {
+        self.incoming_subject_ty = self.incoming_subject_ty.cycle_normalized(
+            db,
+            previous.incoming_subject_ty,
+            cycle,
+        );
+        self.matched_subject_ty = self.matched_subject_ty.cycle_normalized(
+            db,
+            previous.matched_subject_ty,
+            cycle,
+        );
         for (place, ty) in &mut self.bindings {
             if let Some(previous_ty) = previous.try_binding_type(*place) {
                 *ty = ty.cycle_normalized(db, previous_ty, cycle);
@@ -387,6 +409,8 @@ pub(crate) fn successful_pattern_analysis<'db>(
         NarrowingConstraintsBuilder::new(db, &module, PredicateNode::Pattern(pattern), true);
     let result = builder.analyze_successful_pattern(pattern.kind(db), incoming_subject_ty);
     SuccessfulPatternAnalysis {
+        incoming_subject_ty,
+        matched_subject_ty: result.matched_subject_ty,
         bindings: FrozenMap::from(result.bindings),
         cycle_recovery: None,
     }
@@ -1089,8 +1113,41 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
     ) -> Option<NarrowingConstraints<'db>> {
         let kind = pattern.kind(self.db);
         let subject = pattern.subject(self.db);
+        if is_positive
+            && Self::requires_successful_subject_replacement(kind)
+            && let Some(subject) =
+                PlaceExpr::try_from_expr(subject.node_ref(self.db).node(self.module))
+        {
+            let analysis = successful_pattern_analysis(self.db, pattern);
+            let narrowed = analysis.matched_subject_type();
+            if !narrowed.is_equivalent_to(self.db, analysis.incoming_subject_type()) {
+                return Some(NarrowingConstraints::from_iter([(
+                    self.expect_place(&subject),
+                    NarrowingConstraint::replacement(narrowed),
+                )]));
+            }
+        }
+
         self.evaluate_pattern_predicate_kind(kind, subject, is_positive)
             .into_constraints()
+    }
+
+    fn requires_successful_subject_replacement(pattern: &PatternPredicateKind<'db>) -> bool {
+        match pattern {
+            PatternPredicateKind::Class(kind) => !kind.is_argumentless(),
+            PatternPredicateKind::Mapping(kind) => !kind.entries.is_empty(),
+            PatternPredicateKind::Sequence(kind) => kind
+                .patterns
+                .iter()
+                .any(Self::requires_successful_subject_replacement),
+            PatternPredicateKind::Or(patterns) => patterns
+                .iter()
+                .any(Self::requires_successful_subject_replacement),
+            PatternPredicateKind::As(Some(pattern), _) => {
+                Self::requires_successful_subject_replacement(pattern)
+            }
+            _ => false,
+        }
     }
 
     /// Compute the subject and binding types produced by a successful pattern.

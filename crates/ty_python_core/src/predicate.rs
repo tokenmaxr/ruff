@@ -208,6 +208,10 @@ impl ClassPatternPredicateKind<'_> {
             ClassPatternKind::Refutable
         }
     }
+
+    pub fn is_argumentless(&self) -> bool {
+        self.positional.is_empty() && self.keywords.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, salsa::Update, get_size2::GetSize)]
