@@ -1,17 +1,29 @@
+use std::ops::Range;
+
 use indexmap::IndexMap;
 
-use crate::docstring::parsing::{indentation, parsed_lines};
+use super::SectionKind;
+use crate::docstring::parsing::{ParsedLine, indentation, parsed_lines};
 use crate::docstring::preformatted::PreformattedBlockScanner;
 use ruff_python_stdlib::identifiers::is_identifier;
 
-pub(in crate::docstring) struct Docstring {
+pub(in crate::docstring) struct Docstring<'a> {
+    sections: Vec<Section<'a>>,
     parameters: IndexMap<String, String>,
 }
 
-impl Docstring {
-    pub(in crate::docstring) fn parse(raw: &str) -> Self {
-        let parameters = parse_parameter_documentation(raw);
-        Self { parameters }
+impl<'a> Docstring<'a> {
+    pub(in crate::docstring) fn parse(raw: &'a str) -> Self {
+        let sections = parse_sections(raw);
+        let parameters = parameter_documentation(&sections);
+        Self {
+            sections,
+            parameters,
+        }
+    }
+
+    pub(in crate::docstring) fn sections(&self) -> &[Section<'a>] {
+        &self.sections
     }
 
     pub(in crate::docstring) fn parameter_documentation(&self) -> IndexMap<String, String> {
@@ -19,29 +31,45 @@ impl Docstring {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SectionKind {
-    Parameters,
-    Attributes,
-    Returns,
-    Yields,
-    Raises,
+pub(in crate::docstring) struct Section<'a> {
+    kind: Option<SectionKind>,
+    indent: usize,
+    range: Range<usize>,
+    body: Vec<ParsedLine<'a>>,
 }
 
-fn parse_parameter_documentation(raw: &str) -> IndexMap<String, String> {
+impl<'a> Section<'a> {
+    pub(in crate::docstring) fn kind(&self) -> Option<SectionKind> {
+        self.kind
+    }
+
+    pub(in crate::docstring) fn indent(&self) -> usize {
+        self.indent
+    }
+
+    pub(in crate::docstring) fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
+    pub(in crate::docstring) fn body(&self) -> &[ParsedLine<'a>] {
+        &self.body
+    }
+}
+
+fn parse_sections(raw: &str) -> Vec<Section<'_>> {
     let lines = parsed_lines(raw);
-    let mut parameters = IndexMap::new();
+    let mut sections = Vec::new();
     let mut preformatted_blocks = PreformattedBlockScanner::default();
     let mut index = 0;
 
     while index < lines.len() {
-        if preformatted_blocks.consume_preformatted_line(lines[index]) {
+        if preformatted_blocks.consume_preformatted_line(lines[index].text) {
             index += 1;
             continue;
         }
 
         let Some(header) = parse_google_section_like_header(&lines, index) else {
-            preformatted_blocks.observe_non_preformatted_line(lines[index]);
+            preformatted_blocks.observe_non_preformatted_line(lines[index].text);
             index += 1;
             continue;
         };
@@ -50,29 +78,37 @@ fn parse_parameter_documentation(raw: &str) -> IndexMap<String, String> {
             continue;
         }
 
-        let body_end = google_section_body_end(&lines, header);
-        if header.kind == Some(SectionKind::Parameters) {
-            extend_parameter_documentation(&mut parameters, &lines[header.body_start..body_end]);
-        }
+        let (body_end, range_end) = google_section_body_end(&lines, header);
+        sections.push(Section {
+            kind: header.kind,
+            indent: header.indent,
+            range: header.range_start..range_end,
+            body: lines[header.body_start..body_end].to_vec(),
+        });
         index = body_end;
     }
 
-    parameters
+    sections
 }
 
-fn google_section_body_end(lines: &[&str], header: GoogleSectionHeader) -> usize {
+fn google_section_body_end(
+    lines: &[ParsedLine<'_>],
+    header: GoogleSectionHeader,
+) -> (usize, usize) {
     let mut body_end = header.body_start;
+    let mut range_end = header.range_end;
     let mut body_preformatted_blocks = PreformattedBlockScanner::default();
 
-    while let Some(&line) = lines.get(body_end) {
+    while let Some(line) = lines.get(body_end) {
         if body_preformatted_blocks.is_active()
-            && body_preformatted_blocks.consume_preformatted_line(line)
+            && body_preformatted_blocks.consume_preformatted_line(line.text)
         {
+            range_end = line.end;
             body_end += 1;
             continue;
         }
 
-        if line.trim().is_empty()
+        if line.text.trim().is_empty()
             && !google_blank_line_continues_section(&lines[body_end..], header)
         {
             break;
@@ -82,24 +118,28 @@ fn google_section_body_end(lines: &[&str], header: GoogleSectionHeader) -> usize
             break;
         }
 
-        if !line.trim().is_empty() && !google_line_belongs_to_body(header, line) {
+        if !line.text.trim().is_empty() && !google_line_belongs_to_body(header, line.text) {
             break;
         }
 
-        if !body_preformatted_blocks.consume_preformatted_line(line) {
-            body_preformatted_blocks.observe_non_preformatted_line(line);
+        if !body_preformatted_blocks.consume_preformatted_line(line.text) {
+            body_preformatted_blocks.observe_non_preformatted_line(line.text);
         }
+        range_end = line.end;
         body_end += 1;
     }
 
-    body_end
+    (body_end, range_end)
 }
 
-fn google_blank_line_continues_section(lines: &[&str], header: GoogleSectionHeader) -> bool {
+fn google_blank_line_continues_section(
+    lines: &[ParsedLine<'_>],
+    header: GoogleSectionHeader,
+) -> bool {
     let Some((offset, non_blank_line)) = lines
         .iter()
         .enumerate()
-        .find(|(_, line)| !line.trim().is_empty())
+        .find(|(_, line)| !line.text.trim().is_empty())
     else {
         return false;
     };
@@ -108,11 +148,11 @@ fn google_blank_line_continues_section(lines: &[&str], header: GoogleSectionHead
         return false;
     }
 
-    google_line_belongs_to_body(header, non_blank_line)
+    google_line_belongs_to_body(header, non_blank_line.text)
 }
 
 fn google_section_header_ends_body(
-    lines: &[&str],
+    lines: &[ParsedLine<'_>],
     index: usize,
     header: GoogleSectionHeader,
 ) -> bool {
@@ -132,14 +172,19 @@ struct GoogleSectionHeader {
     kind: Option<SectionKind>,
     indent: usize,
     body_start: usize,
+    range_start: usize,
+    range_end: usize,
 }
 
-fn parse_google_section_like_header(lines: &[&str], index: usize) -> Option<GoogleSectionHeader> {
+fn parse_google_section_like_header(
+    lines: &[ParsedLine<'_>],
+    index: usize,
+) -> Option<GoogleSectionHeader> {
     let line = lines.get(index)?;
-    let (kind, indent) = if let Some((kind, indent)) = parse_google_header(line) {
+    let (kind, indent) = if let Some((kind, indent)) = parse_google_header(line.text) {
         (Some(kind), indent)
-    } else if looks_like_google_section_header(line.trim()) {
-        (None, indentation(line))
+    } else if looks_like_google_section_header(line.text.trim()) {
+        (None, indentation(line.text))
     } else {
         return None;
     };
@@ -148,6 +193,8 @@ fn parse_google_section_like_header(lines: &[&str], index: usize) -> Option<Goog
         kind,
         indent,
         body_start: index + 1,
+        range_start: line.start,
+        range_end: line.end,
     })
 }
 
@@ -198,60 +245,63 @@ fn normalized_google_section_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn parse_google_named_item(kind: SectionKind, line: &str) -> Option<(String, String)> {
+fn parameter_documentation(sections: &[Section<'_>]) -> IndexMap<String, String> {
+    let mut parameters = IndexMap::new();
+
+    for section in sections
+        .iter()
+        .filter(|section| section.kind == Some(SectionKind::Parameters))
+    {
+        let mut current: Option<(String, String)> = None;
+        let mut item_indent = None;
+
+        for line in &section.body {
+            let trimmed = line.text.trim();
+            let line_indent = indentation(line.text);
+
+            if trimmed.is_empty() {
+                if let Some(current) = &mut current {
+                    if !current.1.is_empty() && !current.1.ends_with('\n') {
+                        current.1.push('\n');
+                    }
+                    current.1.push('\n');
+                }
+                continue;
+            }
+
+            if item_indent.is_none_or(|indent| line_indent == indent) {
+                if let Some(parameter) = parse_parameter_line(trimmed) {
+                    insert_parameter_documentation(&mut parameters, current.replace(parameter));
+                    item_indent.get_or_insert(line_indent);
+                    continue;
+                }
+            }
+
+            if let Some(current) = &mut current {
+                if !current.1.is_empty() && !current.1.ends_with('\n') {
+                    current.1.push('\n');
+                }
+                current.1.push_str(trimmed);
+            }
+        }
+
+        insert_parameter_documentation(&mut parameters, current);
+    }
+
+    parameters
+}
+
+fn parse_parameter_line(line: &str) -> Option<(String, String)> {
     let (name, description) = split_once_unbracketed_colon(line)?;
     let name = name.trim();
     if name.is_empty() {
         return None;
     }
 
-    let lookup_name = match kind {
-        SectionKind::Parameters => {
-            let (display_name, _) = parse_parenthesized_type(name);
-            google_parameter_lookup_name(display_name)?
-        }
-        SectionKind::Attributes | SectionKind::Raises => name.to_string(),
-        SectionKind::Returns | SectionKind::Yields => return None,
-    };
+    let display_name = parse_parenthesized_type(name).0;
+    let lookup_name = google_parameter_lookup_name(display_name)?;
 
     Some((lookup_name, description.trim().to_string()))
-}
-
-fn extend_parameter_documentation(parameters: &mut IndexMap<String, String>, lines: &[&str]) {
-    let mut current: Option<(String, String)> = None;
-    let mut item_indent = None;
-
-    for line in lines {
-        let trimmed = line.trim();
-        let line_indent = indentation(line);
-
-        if trimmed.is_empty() {
-            if let Some(current) = &mut current {
-                if !current.1.is_empty() && !current.1.ends_with('\n') {
-                    current.1.push('\n');
-                }
-                current.1.push('\n');
-            }
-            continue;
-        }
-
-        if item_indent.is_none_or(|indent| line_indent == indent)
-            && let Some(parameter) = parse_google_named_item(SectionKind::Parameters, trimmed)
-        {
-            insert_parameter_documentation(parameters, current.replace(parameter));
-            item_indent.get_or_insert(line_indent);
-            continue;
-        }
-
-        if let Some(current) = &mut current {
-            if !current.1.is_empty() && !current.1.ends_with('\n') {
-                current.1.push('\n');
-            }
-            current.1.push_str(trimmed);
-        }
-    }
-
-    insert_parameter_documentation(parameters, current);
 }
 
 fn insert_parameter_documentation(
