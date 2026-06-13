@@ -1123,14 +1123,16 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
                 .into_constraints();
         }
 
-        // A name has no related expressions to constrain. Attributes, subscripts, and constructed
-        // subjects still use expression analysis to propagate constraints to their component places.
-        let expression_constraints = if matches!(subject_node, ast::Expr::Name(_)) {
-            None
-        } else {
-            self.evaluate_pattern_predicate_kind(kind, subject, true)
-                .into_constraints()
-        };
+        // A name or named expression has no related expressions to constrain. Attributes,
+        // subscripts, and constructed subjects still use expression analysis to propagate
+        // constraints to their component places.
+        let expression_constraints =
+            if matches!(subject_node, ast::Expr::Name(_) | ast::Expr::Named(_)) {
+                None
+            } else {
+                self.evaluate_pattern_predicate_kind(kind, subject, true)
+                    .into_constraints()
+            };
 
         let Some(subject_place) = PlaceExpr::try_from_expr(subject_node) else {
             return expression_constraints;
