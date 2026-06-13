@@ -18,8 +18,7 @@ use crate::types::{
     Type, TypeContext, TypeVarBoundOrConstraints, UnionBuilder, callable_pattern_type,
     class_pattern_positional_sources, definite_match_pattern_type, definite_sequence_pattern_type,
     exact_sequence_pattern_type, infer_expression_types, mapping_pattern_type,
-    singleton_pattern_type, starred_sequence_pattern_type,
-    typed_dict_matches_class_pattern,
+    singleton_pattern_type, starred_sequence_pattern_type, typed_dict_matches_class_pattern,
 };
 use ty_python_core::expression::Expression;
 use ty_python_core::frozen::FrozenMap;
@@ -305,28 +304,17 @@ fn all_narrowing_constraints_for_subject_element_pattern<'db>(
 
 /// The types produced when a match pattern succeeds.
 ///
-/// This positive structural analysis is shared by binding inference and subject narrowing. It
-/// records the subject's positive narrowing constraint and the type of each supported name bound
-/// inside the pattern. Binding types account for values excluded by earlier case arms. The subject
-/// constraint does not, because those exclusions are combined separately by the control-flow
-/// analysis. Definite-match analysis, which is used for negative narrowing and exhaustiveness,
-/// intentionally remains separate.
+/// This positive structural analysis infers the type of each supported name bound by a successful
+/// pattern. Binding types account for values excluded by earlier case arms. Definite-match
+/// analysis, which is used for negative narrowing and exhaustiveness, intentionally remains
+/// separate.
 #[derive(Debug, Eq, PartialEq, salsa::Update, get_size2::GetSize)]
 pub(crate) struct PatternSuccessTypes<'db> {
-    subject_ty: Type<'db>,
-    subject_ty_if_matched: Type<'db>,
     bindings: FrozenMap<ScopedPlaceId, Type<'db>>,
     cycle_recovery: Option<Type<'db>>,
 }
 
 impl<'db> PatternSuccessTypes<'db> {
-    pub(crate) fn subject_narrowing_type(&self, db: &'db dyn Db) -> Option<Type<'db>> {
-        (!self
-            .subject_ty_if_matched
-            .is_equivalent_to(db, self.subject_ty))
-        .then_some(self.subject_ty_if_matched)
-    }
-
     fn try_binding_type(&self, place: ScopedPlaceId) -> Option<Type<'db>> {
         // An OR pattern's alternatives define one runtime binding, so their types are merged by
         // place.
@@ -343,20 +331,12 @@ impl<'db> PatternSuccessTypes<'db> {
 
     fn cycle_initial(cycle_recovery: Type<'db>) -> Self {
         Self {
-            subject_ty: cycle_recovery,
-            subject_ty_if_matched: cycle_recovery,
             bindings: FrozenMap::default(),
             cycle_recovery: Some(cycle_recovery),
         }
     }
 
     fn cycle_normalized(mut self, db: &'db dyn Db, previous: &Self, cycle: &salsa::Cycle) -> Self {
-        self.subject_ty = self
-            .subject_ty
-            .cycle_normalized(db, previous.subject_ty, cycle);
-        self.subject_ty_if_matched =
-            self.subject_ty_if_matched
-                .cycle_normalized(db, previous.subject_ty_if_matched, cycle);
         for (place, ty) in &mut self.bindings {
             if let Some(previous_ty) = previous.try_binding_type(*place) {
                 *ty = ty.cycle_normalized(db, previous_ty, cycle);
@@ -401,19 +381,12 @@ pub(crate) fn pattern_success_types<'db>(
 ) -> PatternSuccessTypes<'db> {
     let module = parsed_module(db, pattern.file(db)).load(db);
     let subject = pattern.subject(db);
-    let subject_ty = infer_same_file_expression_type(db, subject, TypeContext::default());
-    let incoming_subject_ty = type_narrowed_by_previous_patterns(db, pattern, subject_ty);
+    let incoming_subject_ty = infer_same_file_expression_type(db, subject, TypeContext::default());
+    let incoming_subject_ty = type_narrowed_by_previous_patterns(db, pattern, incoming_subject_ty);
     let mut builder =
         NarrowingConstraintsBuilder::new(db, &module, PredicateNode::Pattern(pattern), true);
     let result = builder.analyze_successful_pattern(pattern.kind(db), incoming_subject_ty);
-    let subject_ty_if_matched = if incoming_subject_ty.is_equivalent_to(db, subject_ty) {
-        result.matched_subject_ty
-    } else {
-        builder.match_pattern_subject_type(pattern.kind(db), subject_ty)
-    };
     PatternSuccessTypes {
-        subject_ty,
-        subject_ty_if_matched,
         bindings: FrozenMap::from(result.bindings),
         cycle_recovery: None,
     }
@@ -1138,16 +1111,14 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
             return expression_constraints;
         };
         let place = self.expect_place(&subject_place);
-        let success_types = pattern_success_types(self.db, pattern);
+        let subject_ty = infer_same_file_expression_type(self.db, subject, TypeContext::default());
+        let matched_subject_ty = self.match_pattern_subject_type(kind, subject_ty);
         // Keep constraints propagated from the subject expression to related places, but use the
-        // shared pattern-success types to narrow the subject itself.
+        // successful pattern's subject type to narrow the subject itself.
         let mut constraints = expression_constraints.unwrap_or_default();
         constraints.remove(&place);
-        if let Some(subject_narrowing_ty) = success_types.subject_narrowing_type(self.db) {
-            constraints.insert(
-                place,
-                NarrowingConstraint::intersection(subject_narrowing_ty),
-            );
+        if !matched_subject_ty.is_equivalent_to(self.db, subject_ty) {
+            constraints.insert(place, NarrowingConstraint::intersection(matched_subject_ty));
         }
         (!constraints.is_empty()).then_some(constraints)
     }
