@@ -1131,7 +1131,7 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
         match pattern {
             PatternPredicateKind::Class(kind) => {
                 let class = self.match_class_pattern(kind, subject_ty);
-                let mut bindings = FxHashMap::default();
+                let mut bindings = BTreeMap::new();
                 for (pattern, argument_ty) in kind
                     .positional
                     .iter()
@@ -1150,7 +1150,7 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
             }
             PatternPredicateKind::Mapping(kind) => {
                 let mapping = self.match_mapping_pattern(kind, subject_ty);
-                let mut bindings = FxHashMap::default();
+                let mut bindings = BTreeMap::new();
                 for (entry, value_ty) in kind.entries.iter().zip(mapping.value_types) {
                     let child = self.analyze_successful_pattern(&entry.pattern, value_ty);
                     for (place, ty) in child.bindings {
@@ -1305,10 +1305,12 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
                     .matched_subject_ty
             }
             PatternPredicateKind::Class(kind) => {
-                self.match_class_pattern_subject_type(kind, subject_ty)
+                self.match_class_pattern(kind, subject_ty)
+                    .matched_subject_ty
             }
             PatternPredicateKind::Mapping(kind) => {
-                self.match_mapping_pattern_subject_type(kind, subject_ty)
+                self.match_mapping_pattern(kind, subject_ty)
+                    .matched_subject_ty
             }
             _ => self.intersect_types(subject_ty, self.necessary_match_pattern_type(pattern)),
         }
@@ -1496,15 +1498,6 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
         }
     }
 
-    fn match_class_pattern_subject_type(
-        &mut self,
-        kind: &ClassPatternPredicateKind<'db>,
-        subject_ty: Type<'db>,
-    ) -> Type<'db> {
-        self.match_class_pattern(kind, subject_ty)
-            .matched_subject_ty
-    }
-
     fn mapping_pattern_value_type_for_arm(
         &self,
         subject_ty: Type<'db>,
@@ -1616,15 +1609,6 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
                 .unwrap_or_else(|| (Type::unknown(), Type::unknown())),
         };
         KnownClass::Dict.to_specialized_instance(self.db, &[key_ty, value_ty])
-    }
-
-    fn match_mapping_pattern_subject_type(
-        &mut self,
-        kind: &MappingPatternPredicateKind<'db>,
-        subject_ty: Type<'db>,
-    ) -> Type<'db> {
-        self.match_mapping_pattern(kind, subject_ty)
-            .matched_subject_ty
     }
 
     /// Return the matched subject and each element type of a successful sequence pattern.
