@@ -268,26 +268,47 @@ def empty_domain(x: Payload | Literal["missing"], values: tuple[()]):
         reveal_type(x)  # revealed: Payload | Literal["missing"]
 ```
 
-## Custom containment methods
+## Custom containment methods on non-tuple types
 
 Python calls `__contains__` before falling back to iteration, and a custom method does not have to
-compare its argument against the values produced by iteration. Membership narrowing currently uses
-the iterable element type either way. This can narrow too far, but is an accepted limitation for
-now:
+compare its argument against the values produced by iteration. We preserve broader union arms unless
+the right-hand side is known to use elementwise containment. Existing narrowing of finite literal
+domains is unchanged.
 
 ```py
-from typing import Literal, TypedDict
+from collections.abc import Iterator
+from typing import Literal, TypedDict, final
 
 class Payload(TypedDict):
     value: int
 
-class ContainsEverything(tuple[Literal["missing"], ...]):
+class ContainsEverything:
+    def __iter__(self) -> Iterator[Literal["missing"]]:
+        yield "missing"
+
     def __contains__(self, value: object) -> bool:
         return True
 
 def custom_contains(x: Payload | Literal["missing"], values: ContainsEverything):
     if x in values:
-        # TODO: `x` can still be `Payload` because `values.__contains__` always returns `True`.
+        reveal_type(x)  # revealed: Literal["missing"] | Payload
+
+class IteratesMissing:
+    def __iter__(self) -> Iterator[Literal["missing"]]:
+        yield "missing"
+
+def open_iterable(x: Payload | Literal["missing"], values: IteratesMissing):
+    if x in values:
+        # A runtime subclass could introduce a custom `__contains__` implementation.
+        reveal_type(x)  # revealed: Literal["missing"] | Payload
+
+@final
+class FinalIterable:
+    def __iter__(self) -> Iterator[Literal["missing"]]:
+        yield "missing"
+
+def final_iterable(x: Payload | Literal["missing"], values: FinalIterable):
+    if x in values:
         reveal_type(x)  # revealed: Literal["missing"]
 ```
 
