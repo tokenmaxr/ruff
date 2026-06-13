@@ -305,9 +305,10 @@ fn all_narrowing_constraints_for_subject_element_pattern<'db>(
 
 /// The types produced when a match pattern succeeds.
 ///
-/// This positive structural analysis infers the type of each supported name bound by a successful
-/// pattern. Definite-match analysis, which is used for negative narrowing and exhaustiveness,
-/// intentionally remains separate.
+/// This positive structural analysis is shared by binding inference and subject narrowing. It
+/// records the type entering the top-level pattern, the subject type after assuming success, and
+/// the type of each supported name bound inside the pattern. Definite-match analysis, which is used
+/// for negative narrowing and exhaustiveness, intentionally remains separate.
 #[derive(Debug, Eq, PartialEq, salsa::Update, get_size2::GetSize)]
 pub(crate) struct SuccessfulPatternAnalysis<'db> {
     incoming_subject_ty: Type<'db>,
@@ -349,16 +350,12 @@ impl<'db> SuccessfulPatternAnalysis<'db> {
     }
 
     fn cycle_normalized(mut self, db: &'db dyn Db, previous: &Self, cycle: &salsa::Cycle) -> Self {
-        self.incoming_subject_ty = self.incoming_subject_ty.cycle_normalized(
-            db,
-            previous.incoming_subject_ty,
-            cycle,
-        );
-        self.matched_subject_ty = self.matched_subject_ty.cycle_normalized(
-            db,
-            previous.matched_subject_ty,
-            cycle,
-        );
+        self.incoming_subject_ty =
+            self.incoming_subject_ty
+                .cycle_normalized(db, previous.incoming_subject_ty, cycle);
+        self.matched_subject_ty =
+            self.matched_subject_ty
+                .cycle_normalized(db, previous.matched_subject_ty, cycle);
         for (place, ty) in &mut self.bindings {
             if let Some(previous_ty) = previous.try_binding_type(*place) {
                 *ty = ty.cycle_normalized(db, previous_ty, cycle);
@@ -1119,8 +1116,8 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
                 PlaceExpr::try_from_expr(subject.node_ref(self.db).node(self.module))
         {
             let analysis = successful_pattern_analysis(self.db, pattern);
-            let narrowed = analysis.matched_subject_type();
-            if !narrowed.is_equivalent_to(self.db, analysis.incoming_subject_type()) {
+            let narrowed = analysis.matched_subject_ty;
+            if !narrowed.is_equivalent_to(self.db, analysis.incoming_subject_ty) {
                 return Some(NarrowingConstraints::from_iter([(
                     self.expect_place(&subject),
                     NarrowingConstraint::replacement(narrowed),
