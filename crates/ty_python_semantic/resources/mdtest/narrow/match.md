@@ -967,8 +967,9 @@ def test_match_typed_dict_or_pattern_filters_union_arms(
 
 The same structural analysis can narrow the original match subject, even when the pattern does not
 bind an alias for the whole value. Nested class and mapping patterns can rule out union arms, and
-the result is preserved through an `or` pattern. This analysis does not yet narrow expressions used
-to construct tuple or dictionary display subjects.
+the result is preserved through an `or` pattern. Tuple and list displays can narrow corresponding
+element expressions, but nested class and mapping analysis is not yet propagated back through
+constructed subjects. Dictionary displays do not retain a value-to-pattern correspondence.
 
 ```py
 from typing import Any, Generic, Literal, TypeVar
