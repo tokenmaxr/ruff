@@ -2895,7 +2895,8 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
             Type::SpecialForm(SpecialFormType::CollectionsAbcCallable) => {
                 callable_pattern_type(self.db).negate_if(self.db, !is_positive)
             }
-            dynamic @ Type::Dynamic(_) => dynamic,
+            dynamic @ Type::Dynamic(_) if is_positive => dynamic,
+            Type::Dynamic(_) => return None,
             _ => return None,
         };
 

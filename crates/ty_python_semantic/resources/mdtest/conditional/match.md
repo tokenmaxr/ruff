@@ -211,8 +211,8 @@ def _(target: FooSub | str):
 
 ### Dynamic class
 
-A dynamically typed class pattern is not known to match every subject, so later cases remain
-reachable.
+A dynamically typed class pattern could match any subject, but is not known to match any subject.
+Neither the successful nor the failed branch narrows the subject, and later cases remain reachable.
 
 ```py
 from typing import Any
@@ -225,7 +225,7 @@ def _(target: int | str):
             reveal_type(target)  # revealed: int | str
             y = 1
         case _:
-            reveal_type(target)  # revealed: (int & Any) | (str & Any)
+            reveal_type(target)  # revealed: int | str
             y = 2
 
     reveal_type(y)  # revealed: Literal[1, 2]
